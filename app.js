@@ -59,6 +59,8 @@ function toast(text) {
 /* ---------- отрисовка ---------- */
 function render() {
   $('#login').hidden = !!db.user;
+  $('#passLabel').hidden = !SERVER_URL || !!db.server;
+  $('#userPass').required = !$('#passLabel').hidden;
   $('#app').hidden = !db.user;
   if (!db.user) return;
   $('#who').textContent = `${db.user.name} · ${db.user.role}`;
@@ -374,6 +376,11 @@ async function sync() {
 
 const stack = (...kids) => el('div', 'stack', ...kids.filter(Boolean));
 
+function connect(d, server) {
+  if (d.server?.url !== server.url) d.outbox = d.events.map(e => e.id); // всё накопленное уйдёт в таблицу
+  d.server = server;
+}
+
 function connectForm() {
   const field = (title, type, value) => {
     const input = el('input');
@@ -383,7 +390,8 @@ function connectForm() {
     input.spellcheck = false;
     return [el('label', '', title, input), input];
   };
-  const [urlLabel, url] = field('Ссылка веб-приложения (…/exec)', 'url', db.server?.url || '');
+  const [urlLabel, url] = field('Ссылка веб-приложения (…/exec)', 'url', SERVER_URL || db.server?.url || '');
+  urlLabel.hidden = !!SERVER_URL; // ссылка уже вшита в config.js
   const [keyLabel, key] = field('Пароль склада', 'password', db.server?.key || '');
   const submit = button('btn primary', 'Подключить', async () => {
     const server = { url: url.value.trim(), key: key.value.trim() };
@@ -393,8 +401,7 @@ function connectForm() {
     try {
       await request(server, []);
       commit(d => {
-        if (d.server?.url !== server.url) d.outbox = d.events.map(e => e.id); // всё накопленное уйдёт в таблицу
-        d.server = server;
+        connect(d, server);
       });
       closeSheet();
       toast('Таблица подключена');
@@ -417,7 +424,11 @@ $('#loginForm').onsubmit = e => {
   const name = $('#userName').value.trim();
   const role = $('#userRole').value;
   if (!name || !ROLES.includes(role)) return toast('Введите имя и выберите должность');
-  commit(d => (d.user = { name, role }));
+  const key = $('#userPass').value.trim();
+  commit(d => {
+    d.user = { name, role };
+    if (SERVER_URL && !d.server && key) connect(d, { url: SERVER_URL, key });
+  });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   sync();
 };
@@ -467,6 +478,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { re
 addEventListener('online', sync);
 setInterval(() => { if (!document.hidden) sync(); }, 30000);
 
+// если ссылку в config.js заменили, переходим на новую
+if (SERVER_URL && db.server && db.server.url !== SERVER_URL) commit(d => connect(d, { url: SERVER_URL, key: d.server.key }));
 render();
 sync();
+if (SERVER_URL && db.user && !db.server) connectForm();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
