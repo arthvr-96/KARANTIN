@@ -40,8 +40,13 @@
   <main>
     <section data-page="add">
       <form class="glass card" id="addForm">
+        <label>Код товара<input name="code" required maxlength="60" autocapitalize="characters"></label>
         <label>Наименование товара<input name="name" required maxlength="200"></label>
         <label>Поставщик<input name="supplier" required maxlength="200" list="suppliers"></label>
+        <div class="row">
+          <label>Дата производства<input name="prodDate" type="date" required></label>
+          <label>Срок годности, мес.<input name="shelf" type="number" inputmode="numeric" min="1" max="600" step="1" required></label>
+        </div>
         <div class="row">
           <label>Количество<input name="qty" required inputmode="decimal" maxlength="30"></label>
           <label>Место хранения<input name="place" required maxlength="60"></label>
@@ -54,7 +59,7 @@
     </section>
 
     <section data-page="list" hidden>
-      <input class="glass search" id="search" type="search" placeholder="Поиск: товар, поставщик, место, имя">
+      <input class="glass search" id="search" type="search" placeholder="Поиск: код, товар, поставщик, место">
       <div class="chips" id="chips"></div>
       <div id="list"></div>
     </section>

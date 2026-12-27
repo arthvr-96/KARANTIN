@@ -1,5 +1,6 @@
 'use strict';
-const STATUSES = ['Карантин', 'Возврат', 'Брак', 'Претензия', 'Излишки'];
+const STATUSES = ['Карантин', 'Возврат', 'Брак', 'Претензия', 'Излишки', 'Образцы'];
+const FIELDS = ['code', 'name', 'supplier', 'prodDate', 'shelf', 'qty', 'place', 'status', 'comment'];
 const ROLES = ['МЗП', 'Кладовщик', 'Оператор'];
 const KEY = 'quarantine-db-v1';
 const $ = s => document.querySelector(s);
@@ -35,6 +36,19 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fmt = iso => new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const days = iso => Math.max(0, Math.floor((Date.now() - new Date(iso)) / 86400000));
 const person = u => `${u.name} (${u.role})`;
+const ruDate = d => d.toLocaleDateString('ru-RU');
+
+// Годен до: дата производства + N месяцев (31 января + 1 мес. = последний день февраля)
+function expiry(i) {
+  const [y, m, d] = String(i.prodDate || '').split('-').map(Number);
+  const months = Number(i.shelf);
+  if (!y || !m || !d || !months) return null;
+  const last = new Date(y, m - 1 + months + 1, 0).getDate();
+  const date = new Date(y, m - 1 + months, Math.min(d, last));
+  const now = new Date();
+  const left = Math.round((date - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+  return { date, left, urgent: left < 30, text: left < 0 ? `просрочен на ${-left} дн.` : `${left} дн.` };
+}
 
 function el(tag, cls, ...kids) {
   const n = document.createElement(tag);
@@ -81,14 +95,16 @@ function renderList(active) {
   }));
   const q = $('#search').value;
   const rows = active
-    .filter(i => (filter === 'Все' || i.status === filter) && matches(q, i.name, i.supplier, i.place, i.author))
+    .filter(i => (filter === 'Все' || i.status === filter) && matches(q, i.code, i.name, i.supplier, i.place, i.author))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)); // сначала самые «залежавшиеся»
   $('#list').replaceChildren(...(rows.length ? rows.map(i => {
     const d = days(i.createdAt);
+    const x = expiry(i);
     return card(() => openItem(i.id),
       el('span', 'top', el('strong', '', i.name), el('span', 'badge s-' + i.status, i.status)),
-      el('div', 'meta', `${i.supplier} · кол-во: ${i.qty} · место: ${i.place}`),
+      el('div', 'meta', `${i.code ? 'Код ' + i.code + ' · ' : ''}${i.supplier} · кол-во: ${i.qty} · место: ${i.place}`),
       el('div', 'meta', `Поставил: ${i.author} · `, el('span', d >= 7 ? 'old' : '', d ? `${d} дн. в карантине` : 'сегодня')),
+      x ? el('div', 'meta', `Годен до ${ruDate(x.date)} · `, el('span', x.urgent ? 'old' : '', x.left < 0 ? x.text : `осталось ${x.text}`)) : null,
       i.comment ? el('div', 'meta', '💬 ' + i.comment) : null
     );
   }) : [el('div', 'empty', active.length ? 'Ничего не найдено' : 'В карантине пусто')]));
@@ -102,7 +118,7 @@ function card(onclick, ...kids) {
 function renderHistory() {
   const q = $('#hsearch').value;
   const rows = db.events
-    .filter(e => matches(q, e.action, e.user, e.item.name, e.item.supplier, e.item.place))
+    .filter(e => matches(q, e.action, e.user, e.item.code, e.item.name, e.item.supplier, e.item.place))
     .sort((a, b) => b.at.localeCompare(a.at));
   const out = [];
   let last = '';
@@ -128,10 +144,16 @@ function openSheet(title, ...nodes) {
 function closeSheet() { $('#sheet').hidden = true; document.body.style.overflow = ''; }
 
 function details(rows) {
-  return el('dl', '', ...rows.filter(r => r[1]).map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', String(v)))));
+  return el('dl', '', ...rows.filter(r => r[1]).map(([k, v, cls]) => el('div', '', el('dt', '', k), el('dd', cls || '', String(v)))));
 }
+const expiryRows = i => {
+  const x = expiry(i);
+  return x ? [['Годен до', ruDate(x.date)], ['Осталось срока', x.text, x.urgent ? 'old' : '']] : [];
+};
 const itemRows = i => [
-  ['Поставщик', i.supplier], ['Количество', i.qty], ['Место хранения', i.place],
+  ['Код товара', i.code], ['Поставщик', i.supplier],
+  ['Дата производства', i.prodDate && i.prodDate.split('-').reverse().join('.')], ['Срок годности, мес.', i.shelf], ...expiryRows(i),
+  ['Количество', i.qty], ['Место хранения', i.place],
   ['Статус', i.status], ['Комментарий', i.comment],
   ['Поставил в карантин', i.author], ['Дата постановки', fmt(i.createdAt)],
   ['Снял с карантина', i.closedBy], ['Дата снятия', i.closedAt && fmt(i.closedAt)]
@@ -163,17 +185,17 @@ function editItem(i) {
   const form = $('#addForm').cloneNode(true);
   form.removeAttribute('id');
   form.className = '';
-  for (const f of ['name', 'supplier', 'qty', 'place', 'status', 'comment']) form.elements[f].value = i[f];
+  for (const f of FIELDS) form.elements[f].value = i[f] || '';
   form.querySelector('.btn').textContent = 'Сохранить изменения';
   form.onsubmit = ev => {
     ev.preventDefault();
     const data = readForm(form);
     if (!data) return;
-    const labels = { name: 'Наименование', supplier: 'Поставщик', qty: 'Количество', place: 'Место', status: 'Статус', comment: 'Комментарий' };
+    const labels = { code: 'Код', prodDate: 'Дата производства', shelf: 'Срок, мес.', name: 'Наименование', supplier: 'Поставщик', qty: 'Количество', place: 'Место', status: 'Статус', comment: 'Комментарий' };
     const ok = commit(d => {
       const item = d.items.find(x => x.id === i.id);
       if (!item || item.closedAt) return;
-      const changed = Object.keys(labels).filter(k => data[k] !== i[k] && data[k] !== item[k]);
+      const changed = Object.keys(labels).filter(k => data[k] !== (i[k] || '') && data[k] !== (item[k] || ''));
       const note = changed.map(k => `${labels[k]}: ${item[k] || '—'} → ${data[k] || '—'}`).join('\n');
       if (!note) return;
       const changes = Object.fromEntries(changed.map(k => [k, data[k]]));
@@ -208,18 +230,20 @@ function closeItem(i) {
 
 function readForm(form) {
   const data = {};
-  for (const f of ['name', 'supplier', 'qty', 'place', 'status', 'comment']) data[f] = form.elements[f].value.trim();
-  if (['name', 'supplier', 'qty', 'place', 'status'].some(f => !data[f])) { toast('Заполните все обязательные поля'); return null; }
+  for (const f of FIELDS) data[f] = form.elements[f].value.trim();
+  if (FIELDS.some(f => f !== 'comment' && !data[f])) { toast('Заполните все обязательные поля'); return null; }
   return data;
 }
 
 /* ---------- Excel ---------- */
-const ITEM_COLS = [['id', 'ID', 18], ['name', 'Наименование', 32], ['supplier', 'Поставщик', 24], ['qty', 'Количество', 12], ['place', 'Место хранения', 18], ['status', 'Статус', 14], ['comment', 'Комментарий', 36], ['author', 'Поставил', 26], ['createdAt', 'Дата постановки', 20], ['closedBy', 'Снял', 26], ['closedAt', 'Дата снятия', 20], ['updatedAt', 'Изменён', 20]];
+const ITEM_COLS = [['id', 'ID', 18], ['code', 'Код товара', 16], ['name', 'Наименование', 32], ['supplier', 'Поставщик', 24], ['prodDate', 'Дата производства', 18], ['shelf', 'Срок годности, мес.', 20], ['qty', 'Количество', 12], ['place', 'Место хранения', 18], ['status', 'Статус', 14], ['comment', 'Комментарий', 36], ['author', 'Поставил', 26], ['createdAt', 'Дата постановки', 20], ['closedBy', 'Снял', 26], ['closedAt', 'Дата снятия', 20], ['updatedAt', 'Изменён', 20]];
 const EVENT_COLS = [['eventId', 'ID события', 18], ['at', 'Когда', 20], ['user', 'Кто', 26], ['action', 'Действие', 18], ['note', 'Изменения / примечание', 40], ...ITEM_COLS];
 const DATES = ['createdAt', 'closedAt', 'updatedAt', 'at'];
 
 function addSheet(wb, title, cols, rows) {
   const ws = wb.addWorksheet(title, { views: [{ state: 'frozen', ySplit: 1 }] });
+  cols = [...cols, ['expires', 'Годен до', 14]];
+  rows = rows.map(r => { const x = expiry(r); return { ...r, expires: x ? ruDate(x.date) : '' }; });
   ws.columns = cols.map(([key, header, width]) => ({ key, header, width, hidden: key === 'id' || key === 'eventId', style: DATES.includes(key) ? { numFmt: 'dd.mm.yyyy hh:mm' } : { numFmt: '@' } }));
   // Excel хранит время без часового пояса, поэтому пишем местное
   const local = iso => { const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60000); };
@@ -329,10 +353,12 @@ function renderStatus() {
 }
 
 async function request(server, events) {
+  if (events.length) await request(server, []); // сначала проверяем версию скрипта
   // text/plain — чтобы Apps Script принял запрос без предварительной проверки CORS
   const res = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: server.key, events }), signal: AbortSignal.timeout(45000) });
   const data = await res.json();
   if (data.error) throw new Error(data.error === 'key' ? 'Неверный пароль' : 'Ошибка таблицы');
+  if (data.v !== 2) throw new Error('Обновите Code.gs в таблице');
   if (!Array.isArray(data.items) || !Array.isArray(data.events)) throw new Error('Ошибка таблицы');
   return data;
 }
@@ -367,7 +393,7 @@ async function sync() {
     }
   } catch (e) {
     console.warn(e);
-    syncError = ['Неверный пароль', 'Ошибка таблицы'].includes(e.message) ? e.message : 'Нет связи';
+    syncError = ['Неверный пароль', 'Ошибка таблицы', 'Обновите Code.gs в таблице'].includes(e.message) ? e.message : 'Нет связи';
   }
   syncing = false;
   if (db.user) renderStatus();
@@ -407,7 +433,7 @@ function connectForm() {
       toast('Таблица подключена');
       sync();
     } catch (e) {
-      toast(e.message === 'Неверный пароль' ? e.message : 'Не удалось подключиться');
+      toast(['Неверный пароль', 'Обновите Code.gs в таблице'].includes(e.message) ? e.message : 'Не удалось подключиться');
       submit.disabled = false;
       submit.textContent = 'Подключить';
     }

@@ -1,10 +1,10 @@
 // Общая база «Карантин склада». Вставить в Google Таблицу: Расширения → Apps Script.
 const PASSWORD = 'ПРИДУМАЙТЕ_ПАРОЛЬ'; // замените на свой и никому постороннему не передавайте
 
-const ITEM_COLS = [['id','ID'],['name','Наименование'],['supplier','Поставщик'],['qty','Количество'],['place','Место хранения'],['status','Статус'],['comment','Комментарий'],['author','Поставил'],['createdAt','Дата постановки'],['closedBy','Снял'],['closedAt','Дата снятия'],['updatedAt','Изменён']];
+const ITEM_COLS = [['id','ID'],['name','Наименование'],['supplier','Поставщик'],['qty','Количество'],['place','Место хранения'],['status','Статус'],['comment','Комментарий'],['author','Поставил'],['createdAt','Дата постановки'],['closedBy','Снял'],['closedAt','Дата снятия'],['updatedAt','Изменён'],['code','Код товара'],['prodDate','Дата производства'],['shelf','Срок годности, мес.']];
 const EVENT_COLS = [['eventId','ID события'],['at','Когда'],['user','Кто'],['action','Действие'],['note','Изменения / примечание']].concat(ITEM_COLS);
 const DATES = ['createdAt','closedAt','updatedAt','at'];
-const FIELDS = ['name','supplier','qty','place','status','comment'];
+const FIELDS = ['code','prodDate','shelf','name','supplier','qty','place','status','comment'];
 
 function doPost(e) {
   let lock;
@@ -16,6 +16,7 @@ function doPost(e) {
     const items = read('Товары', ITEM_COLS), events = read('История', EVENT_COLS);
     if (apply(items, events, req.events || [])) board(items.rows);
     return json({
+      v: 2,
       items: items.rows.map(r => pick(r, ITEM_COLS)),
       events: events.rows.slice(-1000).map(r => ({ id: r.eventId, at: r.at, user: r.user, action: r.action, note: r.note, item: pick(r, ITEM_COLS) }))
     });
@@ -68,8 +69,8 @@ function pick(r, cols) {
 function sheet(title, cols) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(title);
-  if (!sh) {
-    sh = ss.insertSheet(title);
+  if (!sh) sh = ss.insertSheet(title);
+  if (sh.getLastRow() === 0 || sh.getLastColumn() < cols.length) {
     sh.getRange(1, 1, 1, cols.length).setValues([cols.map(c => c[1])]).setFontWeight('bold').setBackground('#1f6fe0').setFontColor('#ffffff');
     sh.setFrozenRows(1);
   }
