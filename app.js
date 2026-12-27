@@ -41,10 +41,12 @@ const ruDate = d => d.toLocaleDateString('ru-RU');
 // Годен до: дата производства + N месяцев (31 января + 1 мес. = последний день февраля)
 function expiry(i) {
   const [y, m, d] = String(i.prodDate || '').split('-').map(Number);
-  const months = Number(i.shelf);
-  if (!y || !m || !d || !months) return null;
-  const last = new Date(y, m - 1 + months + 1, 0).getDate();
-  const date = new Date(y, m - 1 + months, Math.min(d, last));
+  const [, num, unit] = String(i.shelf || '').match(/^(\d+)\s*(мес|сут)?$/) || [];
+  const n = Number(num);
+  if (!y || !m || !d || !n) return null;
+  // без единицы — старые записи, там срок был в месяцах
+  const date = unit === 'сут' ? new Date(y, m - 1, d + n)
+    : new Date(y, m - 1 + n, Math.min(d, new Date(y, m + n, 0).getDate()));
   const now = new Date();
   const left = Math.round((date - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
   return { date, left, urgent: left < 30, text: left < 0 ? `просрочен на ${-left} дн.` : `${left} дн.` };
@@ -86,6 +88,17 @@ function render() {
   renderHistory();
 }
 
+const byDate = (a, b) => a.createdAt.localeCompare(b.createdAt);
+const byText = key => (a, b) => String(a[key]).localeCompare(String(b[key]), 'ru', { sensitivity: 'base' }) || byDate(a, b);
+const left = i => expiry(i)?.left ?? Infinity; // без срока — в конец
+const SORTS = {
+  old: byDate,
+  new: (a, b) => byDate(b, a),
+  supplier: byText('supplier'),
+  author: byText('author'),
+  expiry: (a, b) => (left(a) === left(b) ? byDate(a, b) : left(a) - left(b))
+};
+
 const matches = (query, ...fields) => fields.join(' ').toLowerCase().includes(query.trim().toLowerCase());
 
 function renderList(active) {
@@ -96,7 +109,7 @@ function renderList(active) {
   const q = $('#search').value;
   const rows = active
     .filter(i => (filter === 'Все' || i.status === filter) && matches(q, i.code, i.name, i.supplier, i.place, i.author))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)); // сначала самые «залежавшиеся»
+    .sort(SORTS[$('#sort').value] || SORTS.old);
   $('#list').replaceChildren(...(rows.length ? rows.map(i => {
     const d = days(i.createdAt);
     const x = expiry(i);
@@ -152,7 +165,7 @@ const expiryRows = i => {
 };
 const itemRows = i => [
   ['Код товара', i.code], ['Поставщик', i.supplier],
-  ['Дата производства', i.prodDate && i.prodDate.split('-').reverse().join('.')], ['Срок годности, мес.', i.shelf], ...expiryRows(i),
+  ['Дата производства', i.prodDate && i.prodDate.split('-').reverse().join('.')], ['Срок годности', /^\d+$/.test(i.shelf) ? i.shelf + ' мес' : i.shelf], ...expiryRows(i),
   ['Количество', i.qty], ['Место хранения', i.place],
   ['Статус', i.status], ['Комментарий', i.comment],
   ['Поставил в карантин', i.author], ['Дата постановки', fmt(i.createdAt)],
@@ -185,7 +198,9 @@ function editItem(i) {
   const form = $('#addForm').cloneNode(true);
   form.removeAttribute('id');
   form.className = '';
-  for (const f of FIELDS) form.elements[f].value = i[f] || '';
+  form.reset();
+  setupForm(form);
+  fillForm(form, i);
   form.querySelector('.btn').textContent = 'Сохранить изменения';
   form.onsubmit = ev => {
     ev.preventDefault();
@@ -228,15 +243,78 @@ function closeItem(i) {
       button('btn', 'Отмена', () => openItem(i.id))));
 }
 
+const ZONES = ['5А', '4А'];
+const OTHER = 'Другой МХ';
+
+// «01022026» → «01.02.2026»
+const maskDate = v => [v.slice(0, 2), v.slice(2, 4), v.slice(4, 8)].filter(Boolean).join('.');
+function isoDate(v) {
+  const [, d, m, y] = v.match(/^(\d{2})\.(\d{2})\.(20\d{2})$/) || [];
+  const date = new Date(y, m - 1, d);
+  return y && date.getDate() === Number(d) && date.getMonth() === m - 1 && date <= new Date() ? `${y}-${m}-${d}` : '';
+}
+
+function showPlace(form) {
+  const zone = form.elements.zone.value;
+  const fixed = ZONES.includes(zone);
+  form.querySelector('.cell').hidden = !fixed;
+  form.querySelector('.cell b').textContent = zone;
+  form.elements.p1.required = form.elements.p2.required = fixed;
+  form.elements.placeFree.hidden = zone !== OTHER;
+  form.elements.placeFree.required = zone === OTHER;
+}
+
+function setupForm(form) {
+  const { prodDate, shelfNum, zone, p1, p2 } = form.elements;
+  prodDate.oninput = () => (prodDate.value = maskDate(prodDate.value.replace(/\D/g, '')));
+  shelfNum.oninput = () => (shelfNum.value = shelfNum.value.replace(/\D/g, ''));
+  for (const p of [p1, p2]) p.oninput = () => {
+    p.value = p.value.replace(/\D/g, '');
+    if (p === p1 && p.value.length === 2) p2.focus();
+  };
+  zone.onchange = () => showPlace(form);
+  showPlace(form);
+}
+
+function fillForm(form, i) {
+  const f = form.elements;
+  for (const k of ['code', 'name', 'supplier', 'status', 'comment']) f[k].value = i[k] || '';
+  f.prodDate.value = i.prodDate ? i.prodDate.split('-').reverse().join('.') : '';
+  const [, shelf, shelfUnit] = String(i.shelf || '').match(/^(\d+)\s*(мес|сут)?$/) || [];
+  f.shelfNum.value = shelf || '';
+  f.shelfUnit.value = shelfUnit || 'мес';
+  const [, qty, qtyUnit] = String(i.qty || '').match(/^(.*?)\s+(Кор\(удал\)|Кг|Паллет)$/) || [];
+  f.qtyNum.value = qty || i.qty || '';
+  f.qtyUnit.value = qtyUnit || ''; // у старой записи формат выбирает сотрудник
+  const [, z, a, b] = String(i.place || '').match(/^(5А|4А)-(\d{2})-(\d{2})$/) || [];
+  f.zone.value = z || (i.place ? OTHER : '');
+  f.p1.value = a || '';
+  f.p2.value = b || '';
+  f.placeFree.value = z ? '' : i.place || '';
+  showPlace(form);
+}
+
 function readForm(form) {
-  const data = {};
-  for (const f of FIELDS) data[f] = form.elements[f].value.trim();
-  if (FIELDS.some(f => f !== 'comment' && !data[f])) { toast('Заполните все обязательные поля'); return null; }
+  const v = name => form.elements[name].value.trim();
+  const fail = text => { toast(text); return null; };
+  const data = { code: v('code'), name: v('name'), supplier: v('supplier'), status: v('status'), comment: v('comment') };
+  if (!data.code || !data.name || !data.supplier) return fail('Заполните все обязательные поля');
+  data.prodDate = isoDate(v('prodDate'));
+  if (!data.prodDate) return fail('Проверьте дату производства: ДД.ММ.ГГГГ, не позже сегодня');
+  if (!(Number(v('shelfNum')) > 0)) return fail('Укажите срок годности');
+  data.shelf = `${Number(v('shelfNum'))} ${v('shelfUnit')}`;
+  if (!v('qtyNum') || !v('qtyUnit')) return fail('Укажите количество и формат');
+  data.qty = `${v('qtyNum')} ${v('qtyUnit')}`;
+  if (ZONES.includes(v('zone'))) {
+    if (!v('p1') || !v('p2')) return fail('Заполните место хранения');
+    data.place = `${v('zone')}-${v('p1').padStart(2, '0')}-${v('p2').padStart(2, '0')}`;
+  } else data.place = v('zone') === OTHER ? v('placeFree') : '';
+  if (!data.place) return fail('Заполните место хранения');
   return data;
 }
 
 /* ---------- Excel ---------- */
-const ITEM_COLS = [['id', 'ID', 18], ['code', 'Код товара', 16], ['name', 'Наименование', 32], ['supplier', 'Поставщик', 24], ['prodDate', 'Дата производства', 18], ['shelf', 'Срок годности, мес.', 20], ['qty', 'Количество', 12], ['place', 'Место хранения', 18], ['status', 'Статус', 14], ['comment', 'Комментарий', 36], ['author', 'Поставил', 26], ['createdAt', 'Дата постановки', 20], ['closedBy', 'Снял', 26], ['closedAt', 'Дата снятия', 20], ['updatedAt', 'Изменён', 20]];
+const ITEM_COLS = [['id', 'ID', 18], ['code', 'Код товара', 16], ['name', 'Наименование', 32], ['supplier', 'Поставщик', 24], ['prodDate', 'Дата производства', 18], ['shelf', 'Срок годности', 18], ['qty', 'Количество', 12], ['place', 'Место хранения', 18], ['status', 'Статус', 14], ['comment', 'Комментарий', 36], ['author', 'Поставил', 26], ['createdAt', 'Дата постановки', 20], ['closedBy', 'Снял', 26], ['closedAt', 'Дата снятия', 20], ['updatedAt', 'Изменён', 20]];
 const EVENT_COLS = [['eventId', 'ID события', 18], ['at', 'Когда', 20], ['user', 'Кто', 26], ['action', 'Действие', 18], ['note', 'Изменения / примечание', 40], ...ITEM_COLS];
 const DATES = ['createdAt', 'closedAt', 'updatedAt', 'at'];
 
@@ -298,7 +376,8 @@ function readRows(ws, cols) {
     if (n === 1) return;
     const r = {};
     for (const [key, title] of cols) {
-      const cell = header[title] ? row.getCell(header[title]) : null;
+      const column = header[title] || (key === 'shelf' && header['Срок годности, мес.']); // старые выгрузки
+      const cell = column ? row.getCell(column) : null;
       const v = cell ? cell.value : null;
       if (DATES.includes(key)) {
         r[key] = v instanceof Date ? new Date(v.getTime() + new Date(v).getTimezoneOffset() * 60000).toISOString() : '';
@@ -469,7 +548,7 @@ $('#addForm').onsubmit = e => {
     d.items.push(item);
     addEvent(d, 'Поставлен в карантин', item);
   });
-  if (ok) { e.target.reset(); document.activeElement.blur(); toast('Добавлено в карантин'); sync(); }
+  if (ok) { e.target.reset(); showPlace(e.target); document.activeElement.blur(); toast('Добавлено в карантин'); sync(); }
 };
 
 $$('nav button').forEach(b => (b.onclick = () => {
@@ -497,6 +576,9 @@ $('#menuBtn').onclick = () => openSheet('Настройки',
 
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importExcel(f); };
 $('#search').oninput = $('#hsearch').oninput = render;
+setupForm($('#addForm'));
+try { $('#sort').value = localStorage.getItem('quarantine-sort') || 'old'; } catch (_) {}
+$('#sort').onchange = () => { try { localStorage.setItem('quarantine-sort', $('#sort').value); } catch (_) {} render(); };
 $('#closeSheet').onclick = closeSheet;
 $('#sheet').onclick = e => { if (e.target.id === 'sheet') closeSheet(); };
 addEventListener('storage', () => { db = load(); render(); });

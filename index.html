@@ -11,7 +11,7 @@
 <title>Карантин склада</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <div class="bg"><i></i><i></i><i></i></div>
@@ -44,12 +44,20 @@
         <label>Наименование товара<input name="name" required maxlength="200"></label>
         <label>Поставщик<input name="supplier" required maxlength="200" list="suppliers"></label>
         <div class="row">
-          <label>Дата производства<input name="prodDate" type="date" required></label>
-          <label>Срок годности, мес.<input name="shelf" type="number" inputmode="numeric" min="1" max="600" step="1" required></label>
+          <label>Дата производства<input name="prodDate" required inputmode="numeric" maxlength="10" placeholder="ДД.ММ.ГГГГ"></label>
+          <div class="field">Срок годности<div class="combo">
+            <input name="shelfNum" required inputmode="numeric" maxlength="4" aria-label="Срок годности">
+            <select name="shelfUnit" aria-label="Единица срока"><option>мес</option><option>сут</option></select>
+          </div></div>
         </div>
-        <div class="row">
-          <label>Количество<input name="qty" required inputmode="decimal" maxlength="30"></label>
-          <label>Место хранения<input name="place" required maxlength="60"></label>
+        <div class="field">Количество<div class="combo wide">
+          <input name="qtyNum" required inputmode="decimal" maxlength="20" aria-label="Количество">
+          <select name="qtyUnit" required aria-label="Формат количества"><option value="" selected disabled>Формат</option><option>Кор(удал)</option><option>Кг</option><option>Паллет</option></select>
+        </div></div>
+        <div class="field">Место хранения
+          <select name="zone" required aria-label="Зона"><option value="" selected disabled>Выберите МХ</option><option>5А</option><option>4А</option><option>Другой МХ</option></select>
+          <div class="cell" hidden><b></b><span>-</span><input name="p1" inputmode="numeric" maxlength="2" placeholder="00" aria-label="Первая пара"><span>-</span><input name="p2" inputmode="numeric" maxlength="2" placeholder="00" aria-label="Вторая пара"></div>
+          <input name="placeFree" maxlength="60" placeholder="Место в свободной форме" aria-label="Другое место" hidden>
         </div>
         <label>Статус<select name="status" required></select></label>
         <label>Комментарий <span class="muted">(необязательно)</span><textarea name="comment" rows="3" maxlength="1000" placeholder="Причина: нет задания, нет ВСД…"></textarea></label>
@@ -61,6 +69,13 @@
     <section data-page="list" hidden>
       <input class="glass search" id="search" type="search" placeholder="Поиск: код, товар, поставщик, место">
       <div class="chips" id="chips"></div>
+      <select class="glass search" id="sort" aria-label="Сортировка">
+        <option value="old">Дата добавления: сначала старые</option>
+        <option value="new">Дата добавления: сначала новые</option>
+        <option value="supplier">Поставщик: А–Я</option>
+        <option value="author">Сотрудник: А–Я</option>
+        <option value="expiry">Остаток срока: от меньшего</option>
+      </select>
       <div id="list"></div>
     </section>
 
@@ -87,7 +102,7 @@
 <input type="file" id="file" accept=".xlsx" hidden>
 
 <script src="exceljs.min.js"></script>
-<script src="config.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="config.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

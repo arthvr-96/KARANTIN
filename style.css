@@ -69,3 +69,14 @@ dd{text-align:right;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .stack{display:flex;flex-direction:column;gap:10px}
 #toast{position:fixed;z-index:20;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 12px);padding:11px 18px;border-radius:999px;font-weight:600;font-size:14px;max-width:92%;text-align:center}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.field{font-size:14px;font-weight:600;min-width:0}
+.combo{display:flex;gap:6px}
+.combo input{flex:1;width:0}
+.combo select{flex:none;width:82px;padding:0 24px 0 10px;background-position:calc(100% - 15px) 55%,calc(100% - 9px) 55%}
+.combo.wide select{width:150px}
+.cell{display:flex;align-items:center;gap:8px}
+.cell b{margin-top:6px;font-size:18px;min-width:32px}
+.cell span{margin-top:6px;color:var(--muted)}
+.cell input{flex:1;width:0;text-align:center}
+#sort{height:44px;padding-top:0;padding-bottom:0;font-size:15px;margin-top:0}
+#sort{background-color:rgba(255,255,255,.6);background-image:linear-gradient(45deg,transparent 50%,var(--blue) 50%),linear-gradient(135deg,var(--blue) 50%,transparent 50%);background-position:calc(100% - 20px) 55%,calc(100% - 14px) 55%;background-size:6px 6px;background-repeat:no-repeat}
