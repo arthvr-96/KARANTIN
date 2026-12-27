@@ -148,7 +148,7 @@ function details(rows) {
 }
 const expiryRows = i => {
   const x = expiry(i);
-  return x ? [['Годен до', ruDate(x.date)], ['Осталось срока', x.text, x.urgent ? 'old' : '']] : [];
+  return x ? [['Годен до', ruDate(x.date)], ['Осталось срока', x.text, x.urgent ? 'old' : '']] : [['Срок годности', 'не указан']];
 };
 const itemRows = i => [
   ['Код товара', i.code], ['Поставщик', i.supplier],
@@ -509,4 +509,4 @@ if (SERVER_URL && db.server && db.server.url !== SERVER_URL) commit(d => connect
 render();
 sync();
 if (SERVER_URL && db.user && !db.server) connectForm();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
