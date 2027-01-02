@@ -1,8 +1,11 @@
 'use strict';
 const STATUSES = ['Карантин', 'Возврат', 'Брак', 'Претензия', 'Излишки', 'Образцы'];
 const FIELDS = ['code', 'name', 'supplier', 'prodDate', 'shelf', 'qty', 'place', 'status', 'comment'];
-const ROLES = ['МЗП', 'Кладовщик', 'Оператор'];
-const KEY = 'quarantine-db-v1';
+const ROLES = ['Менеджер Зоны Приёмки', 'Администратор', 'Оператор', 'Кладовщик'];
+const FULL = ['Менеджер Зоны Приёмки', 'Администратор'];
+const KEY = 'quarantine-db-v2';
+const OLD_KEY = 'quarantine-db-v1'; // база версии 1.x
+const isFull = () => FULL.includes(db.user?.role);
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 
@@ -10,20 +13,27 @@ let db = load();
 let filter = 'Все';
 
 function load() {
-  const empty = { user: null, items: [], events: [], outbox: [], server: null };
+  const empty = { user: null, token: '', items: [], events: [], outbox: [], schedules: {} };
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? { ...empty, ...JSON.parse(raw) } : empty;
+    return raw ? { ...empty, ...JSON.parse(raw) } : { ...empty, ...unsent() };
   } catch (e) {
     // не затираем повреждённую базу: откладываем копию
     try { localStorage.setItem(KEY + '-broken-' + Date.now(), localStorage.getItem(KEY)); } catch (_) {}
     return empty;
   }
 }
+// Из версии 1.x забираем только то, что ещё не успело уйти в таблицу
+function unsent() {
+  try {
+    const old = JSON.parse(localStorage.getItem(OLD_KEY));
+    const events = old.events.filter(e => old.outbox.includes(e.id));
+    return { events, outbox: events.map(e => e.id) };
+  } catch (_) { return {}; }
+}
 // Перед каждым изменением перечитываем базу: приложение может быть открыто в двух вкладках.
 function commit(change) {
   const next = load();
-  if (!next.user) next.user = db.user;
   change(next);
   try { localStorage.setItem(KEY, JSON.stringify(next)); }
   catch (e) { toast('Не удалось сохранить: нет места в памяти'); return false; }
@@ -75,10 +85,11 @@ function toast(text) {
 /* ---------- отрисовка ---------- */
 function render() {
   $('#login').hidden = !!db.user;
-  $('#passLabel').hidden = !SERVER_URL || !!db.server;
-  $('#userPass').required = !$('#passLabel').hidden;
-  $('#app').hidden = !db.user;
-  if (!db.user) return;
+  $('#force').hidden = !db.user?.mustChange;
+  $('#app').hidden = !db.user || db.user.mustChange;
+  if (!db.user) { closeSheet(); $('#drawer').hidden = true; return; }
+  $('#drawerName').textContent = db.user.name;
+  $('#drawerRole').textContent = db.user.role;
   $('#who').textContent = `${db.user.name} · ${db.user.role}`;
   const active = db.items.filter(i => !i.closedAt);
   $('#count').textContent = active.length || '';
@@ -86,6 +97,7 @@ function render() {
   renderList(active);
   renderStatus();
   renderHistory();
+  renderSchedule();
 }
 
 const byDate = (a, b) => a.createdAt.localeCompare(b.createdAt);
@@ -165,7 +177,7 @@ const expiryRows = i => {
 };
 const itemRows = i => [
   ['Код товара', i.code], ['Поставщик', i.supplier],
-  ['Дата производства', i.prodDate && i.prodDate.split('-').reverse().join('.')], ['Срок годности', /^\d+$/.test(i.shelf) ? i.shelf + ' мес' : i.shelf], ...expiryRows(i),
+  ['Дата производства', i.prodDate && shortDate(i.prodDate)], ['Срок годности', /^\d+$/.test(i.shelf) ? i.shelf + ' мес' : i.shelf], ...expiryRows(i),
   ['Количество', i.qty], ['Место хранения', i.place],
   ['Статус', i.status], ['Комментарий', i.comment],
   ['Поставил в карантин', i.author], ['Дата постановки', fmt(i.createdAt)],
@@ -181,9 +193,9 @@ function openEvent(e) {
 }
 
 function addEvent(d, action, item, note, changes) {
-  const e = { id: uid(), at: new Date().toISOString(), user: person(d.user), action, note: note || '', item: { ...item }, changes };
+  const e = { id: uid(), uid: d.user.id, at: new Date().toISOString(), user: person(d.user), action, note: note || '', item: { ...item }, changes };
   d.events.push(e);
-  if (d.server) d.outbox.push(e.id);
+  d.outbox.push(e.id);
 }
 
 function openItem(id) {
@@ -197,7 +209,7 @@ function openItem(id) {
 function editItem(i) {
   const form = $('#addForm').cloneNode(true);
   form.removeAttribute('id');
-  form.className = '';
+  form.className = 'compact';
   form.reset();
   setupForm(form);
   fillForm(form, i);
@@ -220,6 +232,7 @@ function editItem(i) {
     if (ok) { closeSheet(); toast('Сохранено'); sync(); }
   };
   openSheet('Изменить запись', form);
+  form.elements.comment.oninput(); // подогнать высоту под текст
 }
 
 function closeItem(i) {
@@ -246,12 +259,14 @@ function closeItem(i) {
 const ZONES = ['5А', '4А'];
 const OTHER = 'Другой МХ';
 
-// «01022026» → «01.02.2026»
-const maskDate = v => [v.slice(0, 2), v.slice(2, 4), v.slice(4, 8)].filter(Boolean).join('.');
+// «010226» → «01.02.26»
+const shortDate = iso => iso.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$3.$2.$1');
+const maskDate = v => [v.slice(0, 2), v.slice(2, 4), v.slice(4, 6)].filter(Boolean).join('.');
 function isoDate(v) {
-  const [, d, m, y] = v.match(/^(\d{2})\.(\d{2})\.(20\d{2})$/) || [];
-  const date = new Date(y, m - 1, d);
-  return y && date.getDate() === Number(d) && date.getMonth() === m - 1 && date <= new Date() ? `${y}-${m}-${d}` : '';
+  const [, d, m, y] = v.match(/^(\d{2})\.(\d{2})\.(\d{2})$/) || [];
+  const year = `20${y}`;
+  const date = new Date(year, m - 1, d);
+  return y && date.getDate() === Number(d) && date.getMonth() === m - 1 && date <= new Date() ? `${year}-${m}-${d}` : '';
 }
 
 function showPlace(form) {
@@ -272,6 +287,9 @@ function setupForm(form) {
     p.value = p.value.replace(/\D/g, '');
     if (p === p1 && p.value.length === 2) p2.focus();
   };
+  // комментарий растёт вместе с текстом
+  const { comment } = form.elements;
+  comment.oninput = () => { comment.style.height = 'auto'; if (comment.value) comment.style.height = comment.scrollHeight + 2 + 'px'; else comment.style.height = ''; };
   zone.onchange = () => showPlace(form);
   showPlace(form);
 }
@@ -279,7 +297,7 @@ function setupForm(form) {
 function fillForm(form, i) {
   const f = form.elements;
   for (const k of ['code', 'name', 'supplier', 'status', 'comment']) f[k].value = i[k] || '';
-  f.prodDate.value = i.prodDate ? i.prodDate.split('-').reverse().join('.') : '';
+  f.prodDate.value = i.prodDate ? shortDate(i.prodDate) : '';
   const [, shelf, shelfUnit] = String(i.shelf || '').match(/^(\d+)\s*(мес|сут)?$/) || [];
   f.shelfNum.value = shelf || '';
   f.shelfUnit.value = shelfUnit || 'мес';
@@ -300,7 +318,7 @@ function readForm(form) {
   const data = { code: v('code'), name: v('name'), supplier: v('supplier'), status: v('status'), comment: v('comment') };
   if (!data.code || !data.name || !data.supplier) return fail('Заполните все обязательные поля');
   data.prodDate = isoDate(v('prodDate'));
-  if (!data.prodDate) return fail('Проверьте дату производства: ДД.ММ.ГГГГ, не позже сегодня');
+  if (!data.prodDate) return fail('Проверьте дату производства: ДД.ММ.ГГ, не позже сегодня');
   if (!(Number(v('shelfNum')) > 0)) return fail('Укажите срок годности');
   data.shelf = `${Number(v('shelfNum'))} ${v('shelfUnit')}`;
   if (!v('qtyNum') || !v('qtyUnit')) return fail('Укажите количество и формат');
@@ -410,8 +428,8 @@ async function importExcel(file) {
       }
       const known = new Set(d.events.map(e => e.id));
       for (const r of events) if (!known.has(r.eventId)) {
-        d.events.push({ id: r.eventId, at: r.at, user: r.user, action: r.action, note: r.note, item: pickItem(r) });
-        if (d.server) d.outbox.push(r.eventId);
+        d.events.push({ id: r.eventId, uid: d.user.id, imported: true, at: r.at, user: r.user, action: r.action, note: r.note, item: pickItem(r) });
+        d.outbox.push(r.eventId);
       }
     });
     if (ok) { closeSheet(); toast(`Загружено. Новых товаров: ${added}`); sync(); }
@@ -421,25 +439,40 @@ async function importExcel(file) {
   }
 }
 
-/* ---------- Google Таблица ---------- */
+/* ---------- сервер ---------- */
 let syncing = false, again = false, lastSync = '', syncError = '';
 
 function renderStatus() {
   const n = db.outbox.length;
-  $('#sync').textContent = !db.server ? 'Только на этом телефоне'
-    : syncError ? `⚠︎ ${syncError}${n ? ' · ждут отправки: ' + n : ''}`
+  $('#sync').textContent = syncError ? `⚠︎ ${syncError}${n ? ' · ждут отправки: ' + n : ''}`
     : n ? `Ждут отправки: ${n}` : lastSync ? `✓ Общая база · ${lastSync}` : 'Подключение…';
 }
 
-async function request(server, events) {
-  if (events.length) await request(server, []); // сначала проверяем версию скрипта
-  // text/plain — чтобы Apps Script принял запрос без предварительной проверки CORS
-  const res = await fetch(server.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: server.key, events }), signal: AbortSignal.timeout(45000) });
-  const data = await res.json();
-  if (data.error) throw new Error(data.error === 'key' ? 'Неверный пароль' : 'Ошибка таблицы');
-  if (data.v !== 2) throw new Error('Обновите Code.gs в таблице');
-  if (!Array.isArray(data.items) || !Array.isArray(data.events)) throw new Error('Ошибка таблицы');
+async function request(op, body = {}) {
+  if (!SERVER_URL) throw Object.assign(new Error('В config.js не вставлена ссылка'), { code: 'server' });
+  let data;
+  try {
+    // text/plain — чтобы Apps Script принял запрос без предварительной проверки CORS
+    const res = await fetch(SERVER_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ op, token: db.token, ...body }), signal: AbortSignal.timeout(45000) });
+    data = await res.json();
+  } catch (e) {
+    throw Object.assign(new Error('Нет связи'), { code: 'offline' });
+  }
+  if (data.error) throw Object.assign(new Error(data.error), { code: data.code || 'server' });
   return data;
+}
+
+// Выход: чужие записи на телефоне не оставляем, неотправленные ждут своего автора
+function signOut() {
+  commit(d => {
+    d.user = null;
+    d.token = '';
+    d.items = [];
+    d.schedules = {};
+    d.events = d.events.filter(e => d.outbox.includes(e.id));
+  });
+  lastSync = syncError = '';
+  $('#loginForm').reset();
 }
 
 // Накладываем на ответ сервера то, что ещё не успели отправить
@@ -452,27 +485,34 @@ function replay(d, e) {
 
 async function sync() {
   db = load();
-  if (!db.server || !db.user) return;
+  if (!db.user || db.user.mustChange) return;
   if (syncing) { again = true; return; }
   syncing = true;
-  const server = db.server;
-  const sent = new Set(db.outbox);
+  // неотправленные записи из 1.x уходят от имени того, кто вошёл на этом телефоне
+  const orphan = e => !e.uid && db.outbox.includes(e.id);
+  if (db.events.some(orphan)) commit(d => d.events.forEach(e => { if (!e.uid && d.outbox.includes(e.id)) e.uid = d.user.id; }));
+  const token = db.token;
+  const mine = db.events.filter(e => e.uid === db.user.id && db.outbox.includes(e.id));
+  const sent = new Set(mine.map(e => e.id));
   try {
-    const data = await request(server, db.events.filter(e => sent.has(e.id)));
-    if (load().server?.url === server.url) {
+    const data = await request('sync', { events: mine });
+    if (load().token === token) {
       commit(d => {
         d.outbox = d.outbox.filter(id => !sent.has(id));
         const pending = d.events.filter(e => d.outbox.includes(e.id));
+        d.user = data.me; // роль могли изменить
         d.items = data.items;
         d.events = data.events;
-        pending.forEach(e => { replay(d, e); d.events.push(e); });
+        pending.forEach(e => { if (e.uid === d.user.id) replay(d, e); d.events.push(e); });
       });
       lastSync = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
       syncError = '';
+      rebindPush().catch(e => console.warn(e));
     }
   } catch (e) {
     console.warn(e);
-    syncError = ['Неверный пароль', 'Ошибка таблицы', 'Обновите Code.gs в таблице'].includes(e.message) ? e.message : 'Нет связи';
+    if (e.code === 'auth' && load().token === token) { signOut(); toast('Войдите заново'); }
+    else syncError = e.message;
   }
   syncing = false;
   if (db.user) renderStatus();
@@ -481,61 +521,256 @@ async function sync() {
 
 const stack = (...kids) => el('div', 'stack', ...kids.filter(Boolean));
 
-function connect(d, server) {
-  if (d.server?.url !== server.url) d.outbox = d.events.map(e => e.id); // всё накопленное уйдёт в таблицу
-  d.server = server;
+function field(title, type = 'text', value = '') {
+  const input = el('input');
+  input.type = type;
+  input.value = value;
+  input.autocapitalize = type === 'text' ? 'words' : 'off';
+  input.spellcheck = false;
+  return [el('label', '', title, input), input];
 }
 
-function connectForm() {
-  const field = (title, type, value) => {
-    const input = el('input');
-    input.type = type;
-    input.value = value;
-    input.autocapitalize = 'off';
-    input.spellcheck = false;
-    return [el('label', '', title, input), input];
-  };
-  const [urlLabel, url] = field('Ссылка веб-приложения (…/exec)', 'url', SERVER_URL || db.server?.url || '');
-  urlLabel.hidden = !!SERVER_URL; // ссылка уже вшита в config.js
-  const [keyLabel, key] = field('Пароль склада', 'password', db.server?.key || '');
-  const submit = button('btn primary', 'Подключить', async () => {
-    const server = { url: url.value.trim(), key: key.value.trim() };
-    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(server.url) || !server.key) return toast('Проверьте ссылку и пароль');
-    submit.disabled = true;
-    submit.textContent = 'Проверяю…';
+// Кнопка с запросом к серверу: не даём нажать дважды, показываем ошибку
+function action(cls, text, run) {
+  const b = button(cls, text, async () => {
+    b.disabled = true;
+    try { await run(); }
+    catch (e) {
+      if (e.code === 'auth') { signOut(); toast('Войдите заново'); }
+      else toast(e.message);
+    }
+    b.disabled = false;
+  });
+  return b;
+}
+
+/* ---------- профиль, настройки, сотрудники ---------- */
+function profileSheet() {
+  openSheet('Профиль',
+    details([['Имя', db.user.name], ['Роль', db.user.role], ['Логин', db.user.login]]),
+    stack(button('btn', 'Выйти из аккаунта', () => {
+      request('logout').catch(() => {});
+      signOut();
+    })));
+}
+
+function settingsSheet() {
+  openSheet('Настройки', stack(
+    button('btn primary', 'Обновить сейчас', () => { closeSheet(); sync(); }),
+    pushButton(),
+    button('btn', 'Обновления', openUpdates),
+    isFull() ? button('btn', 'Сотрудники', () => usersSheet()) : null,
+    isFull() ? button('btn', 'Логин и пароль', accountSheet) : null,
+    isFull() ? button('btn', 'Выгрузить в Excel', exportExcel) : null,
+    isFull() ? button('btn', 'Загрузить из Excel', () => $('#file').click()) : null));
+}
+
+function accountSheet() {
+  const [l1, login] = field('Логин', 'text', db.user.login);
+  login.autocapitalize = 'off';
+  const [l2, old] = field('Текущий пароль', 'password');
+  const [l3, password] = field('Новый пароль (от 6 символов)', 'password');
+  const [l4, repeat] = field('Повторите новый пароль', 'password');
+  openSheet('Логин и пароль', stack(l1, l2, l3, l4, action('btn primary', 'Сохранить', async () => {
+    if (password.value !== repeat.value) return toast('Пароли не совпадают');
+    const data = await request('account', { login: login.value, oldPassword: old.value, password: password.value });
+    commit(d => (d.user = data.me));
+    closeSheet();
+    toast('Сохранено');
+  })));
+}
+
+async function usersSheet(list) {
+  if (!list) {
+    openSheet('Сотрудники', el('p', 'muted', 'Загрузка…'));
+    try { list = (await request('users')).users; }
+    catch (e) { closeSheet(); return toast(e.message); }
+  }
+  openSheet('Сотрудники', stack(
+    button('btn primary', 'Добавить сотрудника', () => userForm()),
+    ...list.map(u => card(() => userForm(u),
+      el('span', 'top', el('strong', '', u.name)),
+      el('div', 'meta', `${u.role} · логин: ${u.login}`)))));
+}
+
+function userForm(u) {
+  const self = u?.id === db.user.id;
+  const [l1, name] = field('Имя и фамилия', 'text', u?.name || '');
+  const [l2, login] = field('Логин', 'text', u?.login || '');
+  login.autocapitalize = 'off';
+  const [l3, password] = field(u ? 'Новый пароль (пусто — не менять)' : 'Пароль (от 6 символов)', 'text');
+  password.autocapitalize = 'off';
+  const role = el('select');
+  role.append(new Option('Выберите', ''), ...ROLES.map(r => new Option(r)));
+  role.value = u?.role || '';
+  role.disabled = self;
+  l3.hidden = self;
+  openSheet(u ? 'Сотрудник' : 'Новый сотрудник', stack(l1, l2, l3, el('label', '', 'Роль', role),
+    action('btn primary', u ? 'Сохранить' : 'Создать аккаунт', async () => {
+      const data = await request('userSave', { user: { id: u?.id, name: name.value, login: login.value, password: password.value, role: role.value } });
+      toast(u ? 'Сохранено' : 'Аккаунт создан');
+      usersSheet(data.users);
+    }),
+    u && !self ? button('btn', 'Удалить аккаунт', () => openSheet('Удалить аккаунт?',
+      el('p', 'muted', `${u.name} больше не сможет войти. Его записи останутся в истории.`),
+      stack(
+        action('btn primary', 'Удалить', async () => usersSheet((await request('userDelete', { id: u.id })).users)),
+        button('btn', 'Отмена', () => userForm(u))))) : null,
+    button('btn', 'Назад к списку', () => usersSheet())));
+}
+
+/* ---------- уведомления ---------- */
+let pushKey = '', pushReg = null, pushBound = '';
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const keyBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const bindPush = s => request('pushSubscribe', { endpoint: s.endpoint, origin: location.origin });
+
+// после входа привязываем телефон к тому, кто вошёл
+async function rebindPush() {
+  if (!canPush() || Notification.permission !== 'granted' || pushBound === db.token) return;
+  const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  if (s) await bindPush(s);
+  pushBound = db.token;
+}
+
+function pushButton() {
+  if (!canPush()) return button('btn', 'Включить уведомления', () => toast('Откройте приложение с экрана «Домой» (iOS 16.4 и новее)'));
+  let current = null;
+  const b = button('btn', 'Включить уведомления', async () => {
+    if (current) {
+      const endpoint = current.endpoint;
+      await current.unsubscribe();
+      current = null;
+      b.textContent = 'Включить уведомления';
+      request('pushUnsubscribe', { endpoint }).catch(() => {});
+      return toast('Уведомления отключены');
+    }
+    if (Notification.permission === 'denied') return toast('Разрешите уведомления в настройках iPhone');
+    if (!pushReg || !pushKey) return toast('Нет связи с сервером. Откройте настройки ещё раз');
     try {
-      await request(server, []);
-      commit(d => {
-        connect(d, server);
-      });
-      closeSheet();
-      toast('Таблица подключена');
-      sync();
+      // без await перед subscribe: iPhone спрашивает разрешение только по прямому нажатию
+      current = await pushReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(pushKey) });
+      await bindPush(current);
+      b.textContent = 'Отключить уведомления';
+      toast('Уведомления включены');
     } catch (e) {
-      toast(['Неверный пароль', 'Обновите Code.gs в таблице'].includes(e.message) ? e.message : 'Не удалось подключиться');
-      submit.disabled = false;
-      submit.textContent = 'Подключить';
+      console.warn(e);
+      if (current) { await current.unsubscribe(); current = null; }
+      toast('Не удалось включить уведомления');
     }
   });
-  openSheet('Google Таблица', stack(urlLabel, keyLabel, submit,
-    db.server ? button('btn', 'Отключить', () => { commit(d => { d.server = null; d.outbox = []; }); closeSheet(); }) : null));
+  navigator.serviceWorker.ready.then(async reg => {
+    pushReg = reg;
+    current = await reg.pushManager.getSubscription();
+    if (current) b.textContent = 'Отключить уведомления';
+    if (!pushKey) pushKey = (await request('pushKey')).key;
+  }).catch(e => console.warn(e));
+  return b;
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'sync') sync(); });
+
+/* ---------- обновления ---------- */
+const SEEN = 'karantin-seen-version';
+const versionCard = x => el('div', 'item glass',
+  el('span', 'top', el('strong', '', x.title), el('span', 'badge', 'v' + x.v)),
+  el('ul', 'changes', ...x.items.map(t => el('li', '', t))));
+
+function openUpdates() {
+  closeSheet();
+  $('#updates').replaceChildren(...VERSIONS.map(versionCard));
+  $$('[data-page]').forEach(p => (p.hidden = p.dataset.page !== 'updates'));
+  $$('nav button').forEach(b => b.classList.remove('on'));
+  $('#title').textContent = 'Обновления';
+  $('main').scrollTop = 0;
+}
+
+// Один раз после новой сборки: ждём конца загрузочного экрана и входа
+function whatsNew() {
+  const latest = VERSIONS[0];
+  try { if (localStorage.getItem(SEEN) === latest.v) return; } catch (_) { return; }
+  const timer = setInterval(() => {
+    if (document.getElementById('obo') || $('#app').hidden || !$('#sheet').hidden) return;
+    clearInterval(timer);
+    openSheet('Обновление ' + latest.v, versionCard(latest), button('btn primary', 'Понятно', closeSheet));
+    try { localStorage.setItem(SEEN, latest.v); } catch (_) {}
+  }, 300);
+}
+
+// Один раз после входа предлагаем уведомления. Системный запрос iPhone открывает только по нажатию
+const ASKED = 'karantin-push-asked';
+function askPush() {
+  if (!canPush() || Notification.permission !== 'default') return;
+  try { if (localStorage.getItem(ASKED)) return; } catch (_) { return; }
+  const busy = () => document.getElementById('obo') || $('#app').hidden || !$('#sheet').hidden;
+  let pause = false;
+  const timer = setInterval(async () => {
+    if (pause || busy()) return;
+    pause = true;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const key = (await request('pushKey')).key; // ключ нужен заранее, до нажатия
+      if (busy()) { pause = false; return; }
+      clearInterval(timer);
+      openSheet('Включить уведомления?',
+        el('p', 'muted', 'Телефон сообщит, когда товар добавят в карантин или снимут с него.'),
+        stack(
+          action('btn primary', 'Включить', async () => {
+            try {
+              const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+              await bindPush(s);
+              toast('Уведомления включены');
+            } catch (e) {
+              console.warn(e);
+              toast('Не включено. Можно позже в настройках');
+            }
+            closeSheet();
+          }),
+          button('btn', 'Не сейчас', closeSheet)));
+      localStorage.setItem(ASKED, '1');
+    } catch (e) {
+      console.warn(e);
+      setTimeout(() => (pause = false), 10000);
+    }
+  }, 300);
 }
 
 /* ---------- события ---------- */
 $$('select[name=status]').forEach(s => s.append(...STATUSES.map(v => new Option(v))));
 
-$('#loginForm').onsubmit = e => {
+$('#loginForm').onsubmit = async e => {
   e.preventDefault();
-  const name = $('#userName').value.trim();
-  const role = $('#userRole').value;
-  if (!name || !ROLES.includes(role)) return toast('Введите имя и выберите должность');
-  const key = $('#userPass').value.trim();
-  commit(d => {
-    d.user = { name, role };
-    if (SERVER_URL && !d.server && key) connect(d, { url: SERVER_URL, key });
-  });
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  sync();
+  const btn = e.target.querySelector('.btn');
+  btn.disabled = true;
+  $('#loginError').textContent = '';
+  try {
+    const data = await request('login', { login: $('#userLogin').value.trim(), password: $('#userPass').value });
+    // пароль для принудительной смены держим только в памяти
+    firstPassword = data.me.mustChange ? $('#userPass').value : '';
+    commit(d => { d.user = data.me; d.token = data.token; });
+    e.target.reset();
+    navigator.storage?.persist?.();
+    sync();
+  } catch (err) {
+    $('#loginError').textContent = err.message;
+  }
+  btn.disabled = false;
+};
+
+let firstPassword = '';
+$('#forceForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target.elements;
+  if (f.password.value !== f.repeat.value) return toast('Пароли не совпадают');
+  if (!firstPassword) { signOut(); return toast('Войдите ещё раз'); } // приложение перезапускали
+  try {
+    const data = await request('account', { login: f.login.value, oldPassword: firstPassword, password: f.password.value });
+    firstPassword = '';
+    commit(d => (d.user = data.me));
+    e.target.reset();
+    sync();
+  } catch (err) {
+    toast(err.message);
+  }
 };
 
 $('#addForm').onsubmit = e => {
@@ -548,7 +783,7 @@ $('#addForm').onsubmit = e => {
     d.items.push(item);
     addEvent(d, 'Поставлен в карантин', item);
   });
-  if (ok) { e.target.reset(); showPlace(e.target); document.activeElement.blur(); toast('Добавлено в карантин'); sync(); }
+  if (ok) { e.target.reset(); showPlace(e.target); e.target.elements.comment.style.height = ''; document.activeElement.blur(); toast('Добавлено в карантин'); sync(); }
 };
 
 $$('nav button').forEach(b => (b.onclick = () => {
@@ -556,24 +791,14 @@ $$('nav button').forEach(b => (b.onclick = () => {
   $$('[data-page]').forEach(p => (p.hidden = p.dataset.page !== b.dataset.tab));
   $('#title').textContent = { add: 'Новая запись', list: 'В карантине', history: 'История' }[b.dataset.tab];
   render();
-  scrollTo(0, 0);
+  $('main').scrollTop = 0;
 }));
 
-$('#menuBtn').onclick = () => openSheet('Настройки',
-  details([['Сотрудник', db.user.name], ['Должность', db.user.role]]),
-  stack(
-    button('btn primary', db.server ? 'Обновить сейчас' : 'Подключить Google Таблицу', () => { if (db.server) { closeSheet(); sync(); } else connectForm(); }),
-    db.server ? button('btn', 'Настройки подключения', connectForm) : null,
-    button('btn', 'Выгрузить в Excel', exportExcel),
-    button('btn', 'Загрузить из Excel', () => $('#file').click()),
-    button('btn', 'Сменить сотрудника', () => {
-      closeSheet();
-      $('#loginForm').reset();
-      db.user = null;
-      try { const s = load(); s.user = null; localStorage.setItem(KEY, JSON.stringify(s)); } catch (_) {}
-      render();
-    })));
-
+$('#menuBtn').onclick = () => ($('#drawer').hidden = false);
+$('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#drawer').hidden = true; };
+$('#scheduleBtn').onclick = () => { $('#drawer').hidden = true; openSchedule(); };
+$('#profileBtn').onclick = () => { $('#drawer').hidden = true; profileSheet(); };
+$('#settingsBtn').onclick = () => { $('#drawer').hidden = true; settingsSheet(); };
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importExcel(f); };
 $('#search').oninput = $('#hsearch').oninput = render;
 setupForm($('#addForm'));
@@ -586,9 +811,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { re
 addEventListener('online', sync);
 setInterval(() => { if (!document.hidden) sync(); }, 30000);
 
-// если ссылку в config.js заменили, переходим на новую
-if (SERVER_URL && db.server && db.server.url !== SERVER_URL) commit(d => connect(d, { url: SERVER_URL, key: d.server.key }));
 render();
 sync();
-if (SERVER_URL && db.user && !db.server) connectForm();
+whatsNew();
+askPush();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+
+// iPhone не всегда слушает настройки масштаба — отменяем жесты увеличения напрямую
+for (const type of ['gesturestart', 'gesturechange', 'dblclick']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
